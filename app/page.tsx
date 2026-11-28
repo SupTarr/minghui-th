@@ -11,6 +11,7 @@ import { toYMD, parseArticleDateFromUrl } from "@/lib/date";
 import { isImportableArticleUrl } from "@/lib/apiValidation";
 import { useGoogleAuth } from "@/hooks/useGoogleAuth";
 import { useArticleReader } from "@/hooks/useArticleReader";
+import { useArticleSearch } from "@/hooks/useArticleSearch";
 
 // Prepend a freshly synced/imported article, dropping any prior copy with the
 // same filePath or url so re-running can't insert a duplicate React key. Two
@@ -77,6 +78,7 @@ export default function Dashboard() {
   // card shows the spinner; isImporting gates everything else meanwhile).
   const [retranslatingUrl, setRetranslatingUrl] = useState<string | null>(null);
   const [isRevalidating, setIsRevalidating] = useState(false);
+  const [isRebuildingSearch, setIsRebuildingSearch] = useState(false);
   const [newCount, setNewCount] = useState<number | null>(null);
   const [statusMessage, setStatusMessage] = useState("");
   const [progressPercent, setProgressPercent] = useState(0);
@@ -135,19 +137,57 @@ export default function Dashboard() {
       .sort((a, b) => b.date.localeCompare(a.date));
   }, [allFailures, newlySynced]);
 
+  const isCancelledRef = useRef(false);
+  const [isCancelling, setIsCancelling] = useState(false);
+  const abortControllerRef = useRef<AbortController | null>(null);
+
+  const addLog = useCallback((message: string) => {
+    const time = new Date().toLocaleTimeString("th-TH", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+    setLogs((prev) => [...prev, `[${time}] ${message}`]);
+  }, []);
+
+  const {
+    searchInput,
+    activeQuery,
+    isSearchMode,
+    searchResults,
+    searchTotal,
+    searchTerms,
+    isSearching,
+    searchError,
+    handleSearchInputChange,
+    submitSearch,
+    clearSearch,
+    retrySearch,
+  } = useArticleSearch(addLog);
+
   const listArticles = useMemo(() => {
+    // When search is active, show all-time search results across the archive
+    // instead of the date-windowed / tab-scoped list.
+    if (isSearchMode) return searchResults;
     // The archive list is already date-scoped by the server fetch, so the
     // "archived" tab renders it as-is; "newly-synced" is this session's results,
     // and "needs-review" is every outstanding failure across the whole archive.
     if (activeTab === "newly-synced") return newlySynced;
     if (activeTab === "needs-review") return needsReview;
     return archivedArticles;
-  }, [activeTab, archivedArticles, newlySynced, needsReview]);
+  }, [
+    isSearchMode,
+    searchResults,
+    activeTab,
+    archivedArticles,
+    newlySynced,
+    needsReview,
+  ]);
 
-  // Reset paging whenever the view (tab or date filter) changes. Done during
-  // render (not in an effect) per React's "adjusting state on prop change"
-  // guidance, so it applies before paint without an extra commit.
-  const viewKey = `${activeTab}|${startDate}|${endDate}`;
+  // Reset paging whenever the view (search query, tab, or date filter) changes.
+  // Done during render (not in an effect) per React's "adjusting state on prop
+  // change" guidance, so it applies before paint without an extra commit.
+  const viewKey = `${isSearchMode ? `search:${activeQuery}` : activeTab}|${startDate}|${endDate}`;
   const [prevViewKey, setPrevViewKey] = useState(viewKey);
   if (viewKey !== prevViewKey) {
     setPrevViewKey(viewKey);
@@ -161,19 +201,6 @@ export default function Dashboard() {
   if (clampedPage !== currentPage) {
     setCurrentPage(clampedPage);
   }
-
-  const isCancelledRef = useRef(false);
-  const [isCancelling, setIsCancelling] = useState(false);
-  const abortControllerRef = useRef<AbortController | null>(null);
-
-  const addLog = useCallback((message: string) => {
-    const time = new Date().toLocaleTimeString("th-TH", {
-      hour: "2-digit",
-      minute: "2-digit",
-      second: "2-digit",
-    });
-    setLogs((prev) => [...prev, `[${time}] ${message}`]);
-  }, []);
 
   function handleCancel() {
     isCancelledRef.current = true;
@@ -273,7 +300,7 @@ export default function Dashboard() {
   }, [logs]);
 
   async function handleSync() {
-    if (isSyncing || isImporting || isRevalidating) return;
+    if (isSyncing || isImporting || isRevalidating || isRebuildingSearch) return;
 
     setIsSyncing(true);
     isCancelledRef.current = false;
@@ -679,7 +706,7 @@ export default function Dashboard() {
   // The URL-box entry point: jump to the session tab so the result is visible,
   // and clear the box only on success.
   async function handleImportUrl() {
-    if (isImporting || isSyncing || isRevalidating) return;
+    if (isImporting || isSyncing || isRevalidating || isRebuildingSearch) return;
     const url = importUrl.trim();
     if (!url) return;
     setActiveTab("newly-synced");
@@ -692,7 +719,7 @@ export default function Dashboard() {
   // PASS the card drops out by itself (the session copy overrides the fetched
   // failures union, and /api/index clears needs-review.json server-side).
   async function handleRetranslate(article: Article) {
-    if (isImporting || isSyncing || isRevalidating) return;
+    if (isImporting || isSyncing || isRevalidating || isRebuildingSearch) return;
     setRetranslatingUrl(article.url);
     try {
       addLog(`เริ่มแปลใหม่: ${article.title_en}`);
@@ -710,7 +737,7 @@ export default function Dashboard() {
   // accumulation (a day errored, or the run was cancelled) would silently drop
   // that day's failures from the "Needs review" tab.
   async function handleRevalidate() {
-    if (isSyncing || isImporting || isRevalidating) return;
+    if (isSyncing || isImporting || isRevalidating || isRebuildingSearch) return;
 
     setIsRevalidating(true);
     isCancelledRef.current = false;
@@ -742,6 +769,7 @@ export default function Dashboard() {
       addLog(`พบโฟลเดอร์วันที่ในคลังทั้งหมด ${dates.length} วัน`);
 
       const accumulated: Article[] = [];
+      const accumulatedArticles: Article[] = [];
       let scanned = 0;
       let failedCount = 0;
       let changed = 0;
@@ -775,6 +803,9 @@ export default function Dashboard() {
         }
         const day = await res.json();
         accumulated.push(...(Array.isArray(day.failures) ? day.failures : []));
+        accumulatedArticles.push(
+          ...(Array.isArray(day.entries) ? day.entries : []),
+        );
         scanned += day.scanned ?? 0;
         failedCount += day.failed ?? 0;
         changed += day.changed ?? 0;
@@ -793,15 +824,23 @@ export default function Dashboard() {
             "Content-Type": "application/json",
             "X-Google-ID-Token": googleIdToken || "",
           },
-          body: JSON.stringify({ rebuild: true, failures: accumulated }),
+          body: JSON.stringify({
+            rebuild: true,
+            failures: accumulated,
+            articles: accumulatedArticles,
+          }),
           signal: controller.signal,
         });
         if (rebuildRes.status === 401 || rebuildRes.status === 403) {
           throw new Error(`Unauthorized:${rebuildRes.status}`);
         }
         if (rebuildRes.ok) {
+          const rebuildData = await rebuildRes.json().catch(() => ({}));
           addLog(
-            `🗂️ สร้าง needs-review.json ใหม่แล้ว — ${accumulated.length} รายการรอตรวจทาน`,
+            `🗂️ สร้าง needs-review.json ใหม่แล้ว (${accumulated.length} รายการรอตรวจทาน)` +
+              (typeof rebuildData?.searchIndexCount === "number"
+                ? ` และอัปเดต search-index.json (${rebuildData.searchIndexCount} บทความ)`
+                : ""),
           );
           // The just-computed list IS the authoritative failure set — commit it
           // to the "Needs review" tab now instead of waiting out the CDN window.
@@ -846,6 +885,58 @@ export default function Dashboard() {
       setIsRevalidating(false);
       setIsCancelling(false);
       abortControllerRef.current = null;
+    }
+  }
+
+  async function handleRebuildSearchIndex() {
+    if (isSyncing || isImporting || isRevalidating || isRebuildingSearch) return;
+
+    setIsRebuildingSearch(true);
+    setLogs([]);
+    setProgressPercent(15);
+
+    try {
+      addLog("เริ่มสร้างดัชนีค้นหากลาง (search-index.json) จากดัชนีรายวันทั้งหมด...");
+      setStatusMessage("กำลังสร้างดัชนีค้นหาใหม่...");
+
+      const res = await fetch("/api/search/rebuild", {
+        method: "POST",
+        headers: {
+          "X-Google-ID-Token": googleIdToken || "",
+        },
+      });
+      if (res.status === 401 || res.status === 403) {
+        throw new Error(`Unauthorized:${res.status}`);
+      }
+      if (!res.ok) {
+        const detail = await res
+          .json()
+          .then((d) => (d?.error ? `: ${d.error}` : ""))
+          .catch(() => "");
+        throw new Error(`สร้างดัชนีค้นหาไม่สำเร็จ (สถานะ ${res.status})${detail}`);
+      }
+
+      const data = await res.json();
+      setProgressPercent(100);
+      setStatusMessage("สร้างดัชนีค้นหาใหม่เสร็จสิ้น!");
+      addLog(
+        `🔍 สร้าง search-index.json สำเร็จ — สแกน ${data.daysScanned} วัน, รวมทั้งหมด ${data.totalArticles} บทความ`,
+      );
+      if (isSearchMode) retrySearch();
+    } catch (error) {
+      const err = error as Error;
+      console.error(err);
+      const authMatch = err.message?.match(/Unauthorized:(\d+)/);
+      if (authMatch) {
+        const { log, status } = authErrorMessages(authMatch[1], userEmail);
+        addLog(log);
+        setStatusMessage(status);
+      } else {
+        setStatusMessage("เกิดข้อผิดพลาดในการสร้างดัชนีค้นหา");
+        addLog(`❌ ข้อผิดพลาด: ${err.message || String(err)}`);
+      }
+    } finally {
+      setIsRebuildingSearch(false);
     }
   }
 
@@ -916,7 +1007,20 @@ export default function Dashboard() {
             isAuthed={Boolean(googleIdToken)}
             onRetranslate={handleRetranslate}
             retranslatingUrl={retranslatingUrl}
-            retranslateDisabled={isSyncing || isImporting || isRevalidating}
+            retranslateDisabled={
+              isSyncing || isImporting || isRevalidating || isRebuildingSearch
+            }
+            searchInput={searchInput}
+            activeQuery={activeQuery}
+            isSearchMode={isSearchMode}
+            searchTotal={searchTotal}
+            searchTerms={searchTerms}
+            isSearching={isSearching}
+            searchError={searchError}
+            onSearchInputChange={handleSearchInputChange}
+            onSearchSubmit={submitSearch}
+            onSearchClear={clearSearch}
+            onRetrySearch={retrySearch}
           />
 
           {/* The sync console + control panel are operator tooling — they mount
@@ -952,6 +1056,8 @@ export default function Dashboard() {
                 handleImportUrl={handleImportUrl}
                 isRevalidating={isRevalidating}
                 handleRevalidate={handleRevalidate}
+                isRebuildingSearch={isRebuildingSearch}
+                handleRebuildSearchIndex={handleRebuildSearchIndex}
               />
             </>
           )}

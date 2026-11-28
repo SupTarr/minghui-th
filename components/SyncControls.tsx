@@ -21,6 +21,8 @@ interface SyncControlsProps {
   handleImportUrl: () => void;
   isRevalidating: boolean;
   handleRevalidate: () => void;
+  isRebuildingSearch: boolean;
+  handleRebuildSearchIndex: () => void;
 }
 
 export default function SyncControls({
@@ -41,8 +43,11 @@ export default function SyncControls({
   handleImportUrl,
   isRevalidating,
   handleRevalidate,
+  isRebuildingSearch,
+  handleRebuildSearchIndex,
 }: SyncControlsProps) {
-  const isBusy = isSyncing || isImporting || isRevalidating;
+  const isBusy =
+    isSyncing || isImporting || isRevalidating || isRebuildingSearch;
   return (
     <section className="lg:col-span-3 space-y-6">
       <div>
@@ -246,7 +251,7 @@ export default function SyncControls({
             ) : (
               <button
                 onClick={handleSync}
-                disabled={isImporting || isRevalidating}
+                disabled={isImporting || isRevalidating || isRebuildingSearch}
                 className="w-full py-3 px-4 rounded-xl font-bold text-xs shadow-lg transition-all duration-300 flex items-center justify-center gap-2 bg-teal-500 text-slate-950 hover:bg-teal-400 hover:-translate-y-0.5 active:translate-y-0 cursor-pointer shadow-teal-500/15 font-sans disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:translate-y-0"
               >
                 <svg
@@ -321,7 +326,7 @@ export default function SyncControls({
                 <button
                   type="button"
                   onClick={handleRevalidate}
-                  disabled={isSyncing || isImporting}
+                  disabled={isSyncing || isImporting || isRebuildingSearch}
                   className="w-full py-2.5 px-4 rounded-xl font-bold text-xs border transition-all duration-300 flex items-center justify-center gap-2 bg-amber-500/10 border-amber-500/20 text-amber-300 hover:bg-amber-500/20 hover:text-amber-200 hover:-translate-y-0.5 active:translate-y-0 cursor-pointer font-sans disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:translate-y-0"
                 >
                   <svg
@@ -342,7 +347,60 @@ export default function SyncControls({
               )}
               <p className="text-4xs text-slate-600 leading-relaxed font-sans">
                 ตรวจทุกบทความด้วยตัวตรวจเวอร์ชันล่าสุด ซ่อมสถานะในดัชนีรายวัน
-                และสร้างรายการ &ldquo;รอตรวจทาน&rdquo; ใหม่ทั้งหมด
+                และสร้างรายการ &ldquo;รอตรวจทาน&rdquo; และดัชนีค้นหาใหม่ทั้งหมด
+              </p>
+
+              <button
+                type="button"
+                onClick={handleRebuildSearchIndex}
+                disabled={isBusy}
+                className="w-full mt-2 py-2.5 px-4 rounded-xl font-bold text-xs border transition-all duration-300 flex items-center justify-center gap-2 bg-teal-500/10 border-teal-500/20 text-teal-300 hover:bg-teal-500/20 hover:text-teal-200 hover:-translate-y-0.5 active:translate-y-0 cursor-pointer font-sans disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:translate-y-0"
+              >
+                {isRebuildingSearch ? (
+                  <>
+                    <svg
+                      className="animate-spin h-4 w-4 text-teal-400"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                    >
+                      <circle
+                        className="opacity-25"
+                        cx="12"
+                        cy="12"
+                        r="10"
+                        stroke="currentColor"
+                        strokeWidth="4"
+                      />
+                      <path
+                        className="opacity-75"
+                        fill="currentColor"
+                        d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"
+                      />
+                    </svg>
+                    กำลังสร้างดัชนีค้นหาใหม่...
+                  </>
+                ) : (
+                  <>
+                    <svg
+                      className="w-4 h-4"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.2"
+                      viewBox="0 0 24 24"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z"
+                      />
+                    </svg>
+                    สร้างดัชนีค้นหาใหม่
+                  </>
+                )}
+              </button>
+              <p className="text-4xs text-slate-600 leading-relaxed font-sans">
+                รวมดัชนีรายวันทั้งหมดเป็นดัชนีค้นหากลาง (search-index.json)
+                สำหรับค้นหาบทความย้อนหลังทั้งคลัง
               </p>
             </div>
           </div>

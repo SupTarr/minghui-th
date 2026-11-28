@@ -6,6 +6,7 @@ import {
   readJsonById,
   writeJsonById,
   writeFailuresIndex,
+  writeSearchIndex,
   ARCHIVE_LIST_TAG,
   type Article,
 } from "@/lib/gdrive";
@@ -67,6 +68,8 @@ interface DaySummary {
   changed: number;
   /** Entries currently FAILED in this day's index (input to the final rebuild). */
   failures: Article[];
+  /** Every entry in this day's index (input to the search-index rebuild). */
+  entries: Article[];
 }
 
 async function revalidateDay(date: string, force: boolean): Promise<DaySummary> {
@@ -78,6 +81,7 @@ async function revalidateDay(date: string, force: boolean): Promise<DaySummary> 
     skipped: 0,
     changed: 0,
     failures: [],
+    entries: [],
   };
 
   const byName = await listDayFiles(date);
@@ -162,6 +166,7 @@ async function revalidateDay(date: string, force: boolean): Promise<DaySummary> 
   if (summary.changed > 0) await writeJsonById(indexId, entries);
 
   summary.failures = entries.filter((e) => e.url && e.status === "FAILED");
+  summary.entries = entries.filter((e) => Boolean(e.url));
   return summary;
 }
 
@@ -209,8 +214,28 @@ export async function POST(req: Request) {
           )
         : [];
       await writeFailuresIndex(failures);
+
+      // If the caller also accumulated every day's catalog entries during the
+      // full-archive pass, rebuild search-index.json authoritatively too.
+      let searchIndexCount: number | undefined;
+      if (Array.isArray(body.articles)) {
+        const byUrl = new Map<string, Article>();
+        for (const e of body.articles as Article[]) {
+          if (e?.url) byUrl.set(e.url, e);
+        }
+        const sorted = Array.from(byUrl.values()).sort((a, b) =>
+          (b.date ?? "").localeCompare(a.date ?? ""),
+        );
+        await writeSearchIndex(sorted);
+        searchIndexCount = sorted.length;
+      }
+
       revalidateTag(ARCHIVE_LIST_TAG, { expire: 0 });
-      return NextResponse.json({ success: true, count: failures.length });
+      return NextResponse.json({
+        success: true,
+        count: failures.length,
+        searchIndexCount,
+      });
     }
 
     if (!isValidArticleDate(body?.date)) {

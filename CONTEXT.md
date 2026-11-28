@@ -27,3 +27,7 @@ _Avoid_: Ad-hoc sync, single scrape
 **Auto-Sync**:
 The scheduled or admin-triggered batch ingestion that scrapes recent Minghui Cultivation listings for new articles.
 _Avoid_: Cron import, batch fetch
+
+**Search Index**:
+The archive-wide catalog of article titles and metadata used to find articles across all publish dates without scoping to a single date window.
+_Avoid_: Global index, master list, search cache

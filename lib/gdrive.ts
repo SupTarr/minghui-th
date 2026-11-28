@@ -654,3 +654,34 @@ export async function readFailuresIndex(): Promise<Article[]> {
 export async function writeFailuresIndex(entries: Article[]): Promise<void> {
   await writeFile(null, NEEDS_REVIEW_FILE, entries);
 }
+
+// The maintained archive-wide search catalog (`/search-index.json`), kept as
+// one root-level file so `/api/search` reads it in O(1) (and caches it) instead
+// of scanning every per-day index. Updated best-effort by `/api/index` and
+// rebuilt authoritatively from per-day indexes via `/api/search/rebuild` and
+// `/api/revalidate`. See docs/adr/0002-root-search-index-on-drive.md.
+export const SEARCH_INDEX_FILE = "search-index.json";
+
+/**
+ * Reads the maintained archive-wide search index (`/search-index.json`).
+ *
+ * Returns [] when the file doesn't exist yet (not yet built). Throws if the
+ * file exists but isn't a JSON array, so a corrupted index aborts instead of
+ * being silently overwritten with partial data.
+ */
+export async function readSearchIndex(): Promise<Article[]> {
+  const data = await readFile(SEARCH_INDEX_FILE);
+  if (data === null) return [];
+  if (Array.isArray(data)) return data as Article[];
+  throw new Error(
+    `${SEARCH_INDEX_FILE} exists but is not a JSON array; aborting`,
+  );
+}
+
+/**
+ * Overwrites the maintained archive-wide search index (`/search-index.json`) at
+ * the root.
+ */
+export async function writeSearchIndex(entries: Article[]): Promise<void> {
+  await writeFile(null, SEARCH_INDEX_FILE, entries);
+}

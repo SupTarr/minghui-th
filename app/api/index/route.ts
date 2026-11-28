@@ -5,6 +5,8 @@ import {
   writeDayIndex,
   readFailuresIndex,
   writeFailuresIndex,
+  readSearchIndex,
+  writeSearchIndex,
   ARCHIVE_LIST_TAG,
   type Article,
 } from "@/lib/gdrive";
@@ -97,6 +99,25 @@ export async function POST(req: Request) {
         await writeFailuresIndex(Array.from(failures.values()));
       } catch (failErr) {
         console.error("Failed to update needs-review index:", failErr);
+      }
+
+      // Mirror committed entries into the archive-wide search index so new
+      // articles become searchable immediately without scanning per-day folders.
+      // Isolated in its own try so a transient error here never fails the
+      // per-day index write above; rebuildable via /api/search/rebuild.
+      try {
+        const catalog = new Map<string, Article>(
+          (await readSearchIndex()).map((e) => [e.url, e]),
+        );
+        for (const entry of indexedEntries) {
+          catalog.set(entry.url, entry);
+        }
+        const sorted = Array.from(catalog.values()).sort((a, b) =>
+          (b.date ?? "").localeCompare(a.date ?? ""),
+        );
+        await writeSearchIndex(sorted);
+      } catch (searchErr) {
+        console.error("Failed to update search index:", searchErr);
       }
     }
 
