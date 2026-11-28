@@ -3,7 +3,11 @@ import { revalidateTag } from "next/cache";
 import { writeFile, ARTICLE_CONTENT_TAG, type Article } from "@/lib/gdrive";
 import type { ArticleDetails } from "@/components/types";
 import { authorize } from "@/lib/auth";
-import { isValidArticleDate, isHttpUrl } from "@/lib/apiValidation";
+import {
+  isValidArticleDate,
+  isValidArticleId,
+  isHttpUrl,
+} from "@/lib/apiValidation";
 import {
   toStoredRecord,
   isValidationResult,
@@ -31,6 +35,7 @@ export async function POST(req: Request) {
 
     const {
       url,
+      articleId: explicitArticleId,
       title_en,
       title_th,
       content_en,
@@ -82,15 +87,28 @@ export async function POST(req: Request) {
       );
     }
 
-    // 1. Extract article ID from URL (e.g., 234818 from .../234818.html)
-    const idMatch = url.match(/\/(\d+)\.html/);
-    if (!idMatch) {
-      return NextResponse.json(
-        { error: `Could not parse article ID from URL: ${url}` },
-        { status: 400 },
-      );
+    // 1. Resolve article ID: prefer an explicit validated ID (e.g. `pi-7823`
+    // for PureInsight, or `234818` for Minghui), falling back to extracting
+    // `/(\d+)\.html` from the URL for backwards compatibility with Minghui callers.
+    let articleId: string;
+    if (explicitArticleId !== undefined) {
+      if (!isValidArticleId(explicitArticleId)) {
+        return NextResponse.json(
+          { error: `Invalid articleId format: ${explicitArticleId}` },
+          { status: 400 },
+        );
+      }
+      articleId = explicitArticleId;
+    } else {
+      const idMatch = url.match(/\/(\d+)\.html/);
+      if (!idMatch) {
+        return NextResponse.json(
+          { error: `Could not parse article ID from URL: ${url}` },
+          { status: 400 },
+        );
+      }
+      articleId = idMatch[1];
     }
-    const articleId = idMatch[1];
 
     // 2. Format names and content structure
     const folderName = date; // Format: YYYY-MM-DD

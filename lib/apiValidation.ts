@@ -3,14 +3,54 @@
 // host allowlist, stored-field shapes, and Gemini-response parsing — can be
 // tested directly (the handlers themselves sit behind auth + network calls).
 
-/** The only host /api/translate may fetch (SSRF guard); /api/scrape hardcodes it too. */
+/** Supported upstream article sources. */
+export type ArticleSource = "minghui" | "pureinsight";
+
+/** The Minghui host /api/scrape hardcodes and /api/translate allows. */
 export const ALLOWED_ARTICLE_HOST = "en.minghui.org";
 
+/** Hosts /api/translate may fetch (SSRF allowlist). */
+export const ALLOWED_ARTICLE_HOSTS = new Set<string>([
+  "en.minghui.org",
+  "pureinsight.org",
+  "www.pureinsight.org",
+]);
+
+/** Registrable sites allowed as final redirect targets after fetch(). */
+const ALLOWED_ARTICLE_SITES = ["minghui.org", "pureinsight.org"] as const;
+
+function isHostOnSite(hostname: string, site: string): boolean {
+  return hostname === site || hostname.endsWith(`.${site}`);
+}
+
 /**
- * True iff `url` is a well-formed https://en.minghui.org URL — the sole host the
- * translate route may fetch. Blocks SSRF to internal / cloud-metadata hosts.
- * Note: this validates the URL only; `fetch` still follows redirects, which is
- * acceptable under this route's owner-only, trusted-source threat model.
+ * Derive the upstream {@link ArticleSource} from an article's URL.
+ * Returns null for unsupported or malformed URLs.
+ */
+export function getArticleSource(url: unknown): ArticleSource | null {
+  if (typeof url !== "string" || url.length === 0) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+  if (isHostOnSite(parsed.hostname, "pureinsight.org")) return "pureinsight";
+  if (isHostOnSite(parsed.hostname, "minghui.org")) return "minghui";
+  return null;
+}
+
+/** Human-readable source label for UI links (defaults to Minghui.org). */
+export function getArticleSourceLabel(url: unknown): string {
+  return getArticleSource(url) === "pureinsight"
+    ? "PureInsight.org"
+    : "Minghui.org";
+}
+
+/**
+ * True iff `url` is a well-formed https URL on one of the allowed upstream hosts
+ * ({@link ALLOWED_ARTICLE_HOSTS}). Blocks SSRF to internal / cloud-metadata hosts.
  */
 export function isAllowedArticleUrl(url: unknown): boolean {
   if (typeof url !== "string" || url.length === 0) return false;
@@ -21,8 +61,54 @@ export function isAllowedArticleUrl(url: unknown): boolean {
     return false;
   }
   return (
-    parsed.protocol === "https:" && parsed.hostname === ALLOWED_ARTICLE_HOST
+    parsed.protocol === "https:" && ALLOWED_ARTICLE_HOSTS.has(parsed.hostname)
   );
+}
+
+/**
+ * True iff `url` is an https URL anywhere on a supported upstream site
+ * (minghui.org or pureinsight.org, exact domain or any subdomain). Validates
+ * the FINAL URL after `fetch` follows redirects.
+ */
+export function isAllowedArticleSiteUrl(url: unknown): boolean {
+  if (typeof url !== "string" || url.length === 0) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  return (
+    parsed.protocol === "https:" &&
+    ALLOWED_ARTICLE_SITES.some((site) => isHostOnSite(parsed.hostname, site))
+  );
+}
+
+/**
+ * Client-side and boundary shape check for manual URL imports:
+ * - Minghui: https://en.minghui.org/.../<digits>.html
+ * - PureInsight: https://(www.)?pureinsight.org/article/<slug> or /node/<digits>
+ */
+export function isImportableArticleUrl(url: unknown): boolean {
+  if (!isAllowedArticleUrl(url)) return false;
+  const parsed = new URL(url as string);
+  const source = getArticleSource(url);
+  if (source === "minghui") {
+    return /\/\d+\.html$/i.test(parsed.pathname);
+  }
+  if (source === "pureinsight") {
+    return /^\/(?:article\/[^/]+|node\/\d+)\/?$/i.test(parsed.pathname);
+  }
+  return false;
+}
+
+/**
+ * True iff `id` is a safe Drive article filename stem:
+ * - Minghui: `<digits>` (e.g. `234818`)
+ * - PureInsight: `pi-<digits>` (e.g. `pi-7823`)
+ */
+export function isValidArticleId(id: unknown): boolean {
+  return typeof id === "string" && /^(?:pi-)?\d+$/.test(id);
 }
 
 /** The registrable minghui.org site — any subdomain — for redirect-target checks. */
@@ -45,8 +131,7 @@ export function isMinghuiSiteUrl(url: unknown): boolean {
   }
   return (
     parsed.protocol === "https:" &&
-    (parsed.hostname === ALLOWED_ARTICLE_SITE ||
-      parsed.hostname.endsWith(`.${ALLOWED_ARTICLE_SITE}`))
+    isHostOnSite(parsed.hostname, ALLOWED_ARTICLE_SITE)
   );
 }
 

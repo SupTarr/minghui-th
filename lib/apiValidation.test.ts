@@ -1,7 +1,12 @@
 import { describe, it, expect } from "vitest";
 import {
   isAllowedArticleUrl,
+  isAllowedArticleSiteUrl,
   isMinghuiSiteUrl,
+  isImportableArticleUrl,
+  isValidArticleId,
+  getArticleSource,
+  getArticleSourceLabel,
   isValidArticleDate,
   isHttpUrl,
   cleanTitleText,
@@ -15,6 +20,17 @@ describe("isAllowedArticleUrl (SSRF guard)", () => {
       isAllowedArticleUrl(
         "https://en.minghui.org/html/articles/2026/6/23/234818.html",
       ),
+    ).toBe(true);
+  });
+
+  it("accepts https pureinsight.org and www.pureinsight.org article URLs", () => {
+    expect(
+      isAllowedArticleUrl(
+        "https://pureinsight.org/article/journey-of-sacred-destiny-1-motian-kingdom-and-the-pyramid",
+      ),
+    ).toBe(true);
+    expect(
+      isAllowedArticleUrl("https://www.pureinsight.org/node/7823"),
     ).toBe(true);
   });
 
@@ -175,6 +191,77 @@ describe("restoreImageUrls", () => {
     const en = "![Cap 1](https://example.com/abc.jpg)";
     const th = "![Cap 1](https://example.com/abc.jpg)\n![](https://example.com/def.jpg)";
     expect(restoreImageUrls(en, th)).toBe(th);
+  });
+});
+
+describe("PureInsight helpers (source, site, importable, articleId)", () => {
+  it("derives article source and label from URL", () => {
+    expect(
+      getArticleSource("https://en.minghui.org/html/articles/2026/6/23/234818.html"),
+    ).toBe("minghui");
+    expect(
+      getArticleSource("https://pureinsight.org/article/test-slug"),
+    ).toBe("pureinsight");
+    expect(getArticleSource("https://www.pureinsight.org/node/7823")).toBe(
+      "pureinsight",
+    );
+    expect(getArticleSource("https://evil.com/article/test")).toBeNull();
+
+    expect(getArticleSourceLabel("https://pureinsight.org/article/x")).toBe(
+      "PureInsight.org",
+    );
+    expect(
+      getArticleSourceLabel("https://en.minghui.org/html/articles/2026/1/1/1.html"),
+    ).toBe("Minghui.org");
+  });
+
+  it("validates redirect targets across minghui.org and pureinsight.org", () => {
+    expect(isAllowedArticleSiteUrl("https://en.minghui.org/x")).toBe(true);
+    expect(isAllowedArticleSiteUrl("https://pureinsight.org/article/x")).toBe(
+      true,
+    );
+    expect(isAllowedArticleSiteUrl("https://www.pureinsight.org/node/7823")).toBe(
+      true,
+    );
+    expect(isAllowedArticleSiteUrl("http://pureinsight.org/article/x")).toBe(
+      false,
+    );
+    expect(
+      isAllowedArticleSiteUrl("https://pureinsight.org.evil.com/article/x"),
+    ).toBe(false);
+  });
+
+  it("validates importable article URL shapes for both sources", () => {
+    expect(
+      isImportableArticleUrl(
+        "https://en.minghui.org/html/articles/2026/6/23/234818.html",
+      ),
+    ).toBe(true);
+    expect(
+      isImportableArticleUrl(
+        "https://pureinsight.org/article/journey-of-sacred-destiny-1-motian-kingdom-and-the-pyramid",
+      ),
+    ).toBe(true);
+    expect(isImportableArticleUrl("https://pureinsight.org/node/7823")).toBe(
+      true,
+    );
+    expect(
+      isImportableArticleUrl("https://www.pureinsight.org/node/7823/"),
+    ).toBe(true);
+    // Reject non-article pages
+    expect(isImportableArticleUrl("https://en.minghui.org/cc/24/")).toBe(false);
+    expect(
+      isImportableArticleUrl("https://pureinsight.org/category/spirit"),
+    ).toBe(false);
+    expect(isImportableArticleUrl("https://pureinsight.org/")).toBe(false);
+  });
+
+  it("validates Minghui and PureInsight article IDs", () => {
+    expect(isValidArticleId("234818")).toBe(true);
+    expect(isValidArticleId("pi-7823")).toBe(true);
+    expect(isValidArticleId("pi-abc")).toBe(false);
+    expect(isValidArticleId("../7823")).toBe(false);
+    expect(isValidArticleId("")).toBe(false);
   });
 });
 

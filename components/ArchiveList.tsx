@@ -4,6 +4,7 @@ import type { RefObject } from "react";
 import DateRangePicker from "@/components/DateRangePicker";
 import type { Article } from "@/components/types";
 import { renderFailures } from "@/lib/validationMessages";
+import { getArticleSource } from "@/lib/apiValidation";
 
 // Render a FAILED article's warning text from validation.json (the single
 // source of truth). The record stores only `failures`; text is rendered here.
@@ -230,6 +231,11 @@ export default function ArchiveList({
                         <span className="text-3xs font-mono bg-slate-900/80 px-2 py-0.5 rounded text-slate-400 border border-slate-800 shrink-0">
                           {article.date}
                         </span>
+                        {getArticleSource(article.url) === "pureinsight" && (
+                          <span className="text-3xs font-mono px-2 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/20 shrink-0">
+                            PureInsight
+                          </span>
+                        )}
                         {article.category && (
                           <span className="text-3xs font-sans px-2 py-0.5 rounded bg-indigo-500/10 text-indigo-400/90 border border-indigo-500/15 truncate">
                             {article.category}

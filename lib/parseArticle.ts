@@ -1,5 +1,15 @@
 import * as cheerio from "cheerio";
 import { type AnyNode, isTag, isText } from "domhandler";
+import type { ArticleSource } from "./apiValidation.ts";
+import { parseDateText } from "./date.ts";
+
+const MINGHUI_ORIGIN = "https://en.minghui.org";
+const PUREINSIGHT_ORIGIN = "https://pureinsight.org";
+
+// PureInsight's trailing "Chinese version: https://www.zhengjian.org/..." footer
+// — metadata, not article content (analogous to Minghui's METADATA_RE).
+const PUREINSIGHT_METADATA_RE =
+  /^(?:chinese|original(?:\s+chinese)?)\s+version\s*:|^https?:\/\/\S+$/i;
 
 export interface ParsedArticle {
   /** English article title (empty string if not found). */
@@ -35,7 +45,11 @@ function splitEdges(s: string): [string, string, string] {
  * anchors (Minghui's <a title> with no href) and <img> contribute text only.
  * Recurses so nested inline tags (e.g. <em><a>Zhuan Falun</a></em>) work.
  */
-function inlineMarkdown($: cheerio.CheerioAPI, el: AnyNode): string {
+function inlineMarkdown(
+  $: cheerio.CheerioAPI,
+  el: AnyNode,
+  baseOrigin: string = MINGHUI_ORIGIN,
+): string {
   let out = "";
   for (const node of $(el).contents().toArray()) {
     if (isText(node)) {
@@ -45,7 +59,7 @@ function inlineMarkdown($: cheerio.CheerioAPI, el: AnyNode): string {
       out += node.data.replace(/\s+/g, " ");
     } else if (isTag(node)) {
       const tag = node.tagName.toLowerCase();
-      const inner = inlineMarkdown($, node);
+      const inner = inlineMarkdown($, node, baseOrigin);
       const [lead, core, trail] = splitEdges(inner);
       if (tag === "br") {
         out += "\n";
@@ -54,7 +68,7 @@ function inlineMarkdown($: cheerio.CheerioAPI, el: AnyNode): string {
       } else if (tag === "strong" || tag === "b") {
         out += core ? `${lead}**${core}**${trail}` : inner;
       } else if (tag === "a") {
-        const url = resolveHref($(node).attr("href"));
+        const url = resolveHref($(node).attr("href"), baseOrigin);
         out += url && core ? `${lead}[${core}](${url})${trail}` : inner;
       } else if (tag === "img") {
         out += ($(node).attr("alt") ?? "").trim();
@@ -105,11 +119,14 @@ function italicizeCaption(caption: string): string {
 }
 
 /** Absolute http(s) URL for a link, or null for tooltip/anchor/scheme-only hrefs. */
-function resolveHref(href: string | undefined): string | null {
+function resolveHref(
+  href: string | undefined,
+  baseOrigin: string = MINGHUI_ORIGIN,
+): string | null {
   const h = href?.trim();
   if (!h) return null;
   if (/^https?:\/\//i.test(h)) return h;
-  if (h.startsWith("/")) return `https://en.minghui.org${h}`;
+  if (h.startsWith("/")) return `${baseOrigin}${h}`;
   return null; // #fragment, mailto:, javascript:, relative
 }
 
@@ -131,16 +148,20 @@ function normalizeInline(text: string): string {
  * <span class="section"> — one per line — which a flat .text() would mash
  * together, so each section is serialized and rejoined on its own line.
  */
-function blockText($: cheerio.CheerioAPI, el: AnyNode): string {
+function blockText(
+  $: cheerio.CheerioAPI,
+  el: AnyNode,
+  baseOrigin: string = MINGHUI_ORIGIN,
+): string {
   const sections = $(el).find("span.section");
   if (sections.length > 0) {
     return sections
       .toArray()
-      .map((s) => normalizeInline(inlineMarkdown($, s)))
+      .map((s) => normalizeInline(inlineMarkdown($, s, baseOrigin)))
       .filter(Boolean)
       .join("\n");
   }
-  return normalizeInline(inlineMarkdown($, el));
+  return normalizeInline(inlineMarkdown($, el, baseOrigin));
 }
 
 /**
@@ -426,16 +447,320 @@ export function parseBreadcrumb(html: string): ArticleCategory {
 /**
  * Plain-text length (whitespace-stripped) of a source article's body container,
  * for the content validator's completeness heuristic. Mirrors the body selection
- * in parseArticleHtml (.article-body-content, falling back to the jingwen
- * container) and drops the copyright notice the parser also excludes. Returns 0
- * when no recognized body container is present.
+ * in parseArticleHtml / parsePureInsightHtml and drops trailing noise the parser
+ * excludes. Returns 0 when no recognized body container is present.
  */
-export function sourceBodyTextLength(html: string): number {
+export function sourceBodyTextLength(
+  html: string,
+  source: ArticleSource = "minghui",
+): number {
   const $ = cheerio.load(html);
+  if (source === "pureinsight") {
+    let body = $("article.pi-article .field--name-body").first();
+    if (body.length === 0) body = $("article .field--name-body").first();
+    if (body.length === 0) return 0;
+    const clone = body.clone();
+    clone.find("p").each((_, el) => {
+      const t = $(el).text().replace(/\s+/g, " ").trim();
+      if (t.length < 250 && PUREINSIGHT_METADATA_RE.test(t)) {
+        $(el).remove();
+      }
+    });
+    return clone.text().replace(/\s+/g, "").length;
+  }
   let body = $(".article-body-content");
   if (body.length === 0) body = $(".jingwenNei");
   if (body.length === 0) return 0;
   const clone = body.clone();
   clone.find(".copyright-notice").remove();
   return clone.text().replace(/\s+/g, "").length;
+}
+
+/**
+ * Extract the English title and body markdown from a PureInsight (Drupal)
+ * article page. Resolves relative links/images against https://pureinsight.org,
+ * converts body <img> tags into markdown image blocks, and drops the trailing
+ * "Chinese version: ..." metadata footer and empty &nbsp; paragraphs.
+ */
+export function parsePureInsightHtml(html: string): ParsedArticle {
+  const $ = cheerio.load(html);
+
+  let title_en = $("h1.page-header").first().text().replace(/\s+/g, " ").trim();
+  if (!title_en) {
+    title_en = ($('meta[property="og:title"]').attr("content") ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+  }
+
+  let body = $("article.pi-article .field--name-body").first();
+  if (body.length === 0) body = $("article .field--name-body").first();
+
+  const hasH3 = body.find("h3").length > 0;
+  const blocks: { text: string; isQuote: boolean }[] = [];
+
+  const PI_BLOCK_SELECTOR = `figure, ${BLOCK_SELECTOR}`;
+
+  body.find(PI_BLOCK_SELECTOR).each((_, el) => {
+    const element = $(el);
+    // Avoid duplicating content when a matched ancestor already covers this node.
+    if (element.parent().closest(PI_BLOCK_SELECTOR).length > 0) return;
+
+    const tagName = el.tagName.toLowerCase();
+
+    // <figure> with <img> and optional <figcaption>
+    if (tagName === "figure") {
+      const imgs = element.find("img").toArray();
+      const figcaption = element.find("figcaption").first();
+      const caption =
+        figcaption.length > 0
+          ? blockText($, figcaption[0], PUREINSIGHT_ORIGIN)
+          : "";
+      const resolved = imgs
+        .map((img) => ({
+          src: resolveHref($(img).attr("src"), PUREINSIGHT_ORIGIN),
+          alt: ($(img).attr("alt") ?? "").trim(),
+        }))
+        .filter((i): i is { src: string; alt: string } => Boolean(i.src));
+
+      if (resolved.length === 1) {
+        blocks.push({
+          text: `![${sanitizeAlt(caption || resolved[0].alt)}](${resolved[0].src})`,
+          isQuote: false,
+        });
+      } else if (resolved.length > 1) {
+        for (const item of resolved) {
+          blocks.push({ text: `![](${item.src})`, isQuote: false });
+        }
+        const cap = italicizeCaption(caption);
+        if (cap) blocks.push({ text: cap, isQuote: false });
+      }
+      return;
+    }
+
+    // Check for inline <img> tags inside a block (commonly <p><img ...></p>)
+    const imgs = element.find("img").toArray();
+    if (imgs.length > 0) {
+      const resolved = imgs
+        .map((img) => ({
+          src: resolveHref($(img).attr("src"), PUREINSIGHT_ORIGIN),
+          alt: ($(img).attr("alt") ?? "").trim(),
+        }))
+        .filter((i): i is { src: string; alt: string } => Boolean(i.src));
+
+      // Extract non-image text by cloning and removing <img> nodes.
+      const clone = element.clone();
+      clone.find("img").remove();
+      const remainingText = normalizeInline(
+        inlineMarkdown($, clone[0], PUREINSIGHT_ORIGIN),
+      );
+
+      if (resolved.length === 1 && !remainingText) {
+        blocks.push({
+          text: `![${sanitizeAlt(resolved[0].alt)}](${resolved[0].src})`,
+          isQuote: false,
+        });
+        return;
+      }
+
+      for (const item of resolved) {
+        blocks.push({
+          text: `![${sanitizeAlt(item.alt)}](${item.src})`,
+          isQuote: false,
+        });
+      }
+
+      if (!remainingText) return;
+      // Fall through to emit remainingText as a prose block if non-empty,
+      // unless it's a trailing metadata footer.
+      if (
+        remainingText.length < 250 &&
+        PUREINSIGHT_METADATA_RE.test(remainingText)
+      ) {
+        return;
+      }
+      blocks.push({ text: remainingText, isQuote: tagName === "blockquote" });
+      return;
+    }
+
+    let text = blockText($, el, PUREINSIGHT_ORIGIN);
+    if (!text) return;
+
+    // Drop PureInsight's trailing "Chinese version: https://www.zhengjian.org/..."
+    // metadata line (length-gated so real prose mentioning the phrase is kept).
+    if (
+      tagName === "p" &&
+      text.length < 250 &&
+      PUREINSIGHT_METADATA_RE.test(text)
+    ) {
+      return;
+    }
+
+    // Decorative scene break ("* * *") → horizontal rule.
+    if (tagName === "p" && /\*/.test(text) && /^[*\s]+$/.test(text)) {
+      blocks.push({ text: "---", isQuote: false });
+      return;
+    }
+
+    const isQuote = tagName === "blockquote";
+    const emphMarker =
+      tagName === "p" ? emphasisHeadingMarker($, el, hasH3) : null;
+
+    if (tagName === "h1") {
+      text = `# ${stripInlineMarkers(text)}`;
+    } else if (tagName === "h2") {
+      text = `## ${stripInlineMarkers(text)}`;
+    } else if (tagName === "h3") {
+      text = `### ${stripInlineMarkers(text)}`;
+    } else if (tagName.startsWith("h")) {
+      text = `#### ${stripInlineMarkers(text)}`;
+    } else if (emphMarker) {
+      text = `${emphMarker} ${stripInlineMarkers(text)}`;
+    } else if (isQuote) {
+      text = text
+        .split("\n")
+        .map((line) => `> ${line}`)
+        .join("\n");
+    } else if (tagName === "li") {
+      text = `- ${text}`;
+    } else if (tagName === "pre" || tagName === "code") {
+      text = `\`\`\`\n${text}\n\`\`\``;
+    }
+
+    blocks.push({ text, isQuote });
+  });
+
+  let content_en = "";
+  blocks.forEach((b, i) => {
+    if (i > 0) content_en += b.isQuote && blocks[i - 1].isQuote ? "\n" : "\n\n";
+    content_en += b.text;
+  });
+
+  return { title_en, content_en };
+}
+
+/**
+ * Read the category hierarchy from a PureInsight article's breadcrumb
+ * (`<ol class="breadcrumb">`: Home > Section > Sub-section).
+ */
+export function parsePureInsightBreadcrumb(html: string): ArticleCategory {
+  const $ = cheerio.load(html);
+  const links = $("ol.breadcrumb li a")
+    .toArray()
+    .filter((a) => {
+      const href = ($(a).attr("href") ?? "").trim();
+      return href !== "" && href !== "/";
+    })
+    .map((a) => $(a).text().replace(/\s+/g, " ").trim())
+    .filter(Boolean);
+  if (links.length === 0) return {};
+  return {
+    category: links[0],
+    subcategory:
+      links.length > 1 ? links.slice(1).join(CATEGORY_SEPARATOR) : undefined,
+  };
+}
+
+/**
+ * Extract the original publish date (`YYYY-MM-DD`) from a PureInsight article's
+ * HTML metadata (`article:published_time` or `<time class="pi-meta-date">`).
+ */
+export function parsePureInsightDate(html: string): string | null {
+  const $ = cheerio.load(html);
+  const candidates = [
+    $('meta[property="article:published_time"]').attr("content"),
+    $("time.pi-meta-date").first().attr("datetime"),
+    $("article time[datetime]").first().attr("datetime"),
+  ];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const match = raw.trim().match(/^(\d{4}-\d{2}-\d{2})/);
+    if (match) return match[1];
+  }
+  const visibleDate = $("time.pi-meta-date").first().text().trim();
+  if (visibleDate) return parseDateText(visibleDate);
+  return null;
+}
+
+/**
+ * Extract the numeric Drupal node ID from a PureInsight article's HTML
+ * (`<article data-history-node-id="7823">`, `drupal-settings-json`, or URL).
+ */
+export function parsePureInsightNodeId(
+  html: string,
+  url?: string,
+): string | null {
+  const $ = cheerio.load(html);
+  const attrId = $("article[data-history-node-id]")
+    .first()
+    .attr("data-history-node-id")
+    ?.trim();
+  if (attrId && /^\d+$/.test(attrId)) return attrId;
+
+  const settingsJson = $('script[data-drupal-selector="drupal-settings-json"]')
+    .first()
+    .text();
+  if (settingsJson) {
+    const pathMatch = settingsJson.match(/"currentPath"\s*:\s*"node\\\/(\d+)"/);
+    if (pathMatch) return pathMatch[1];
+    const nidMatch = settingsJson.match(/"nid"\s*:\s*"?(\d+)"?/);
+    if (nidMatch) return nidMatch[1];
+  }
+
+  if (url) {
+    const urlMatch = url.match(/\/node\/(\d+)(?:[/?#]|$)/i);
+    if (urlMatch) return urlMatch[1];
+  }
+
+  return null;
+}
+
+/**
+ * Extract the canonical URL from a PureInsight article's `<link rel="canonical">`
+ * (falling back to `og:url` or `fallbackUrl`), verifying it stays on pureinsight.org.
+ */
+export function parsePureInsightCanonicalUrl(
+  html: string,
+  fallbackUrl: string,
+): string {
+  const $ = cheerio.load(html);
+  const candidates = [
+    $('link[rel="canonical"]').attr("href"),
+    $('meta[property="og:url"]').attr("content"),
+  ];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    try {
+      const parsed = new URL(raw.trim(), PUREINSIGHT_ORIGIN);
+      if (
+        parsed.protocol === "https:" &&
+        (parsed.hostname === "pureinsight.org" ||
+          parsed.hostname.endsWith(".pureinsight.org"))
+      ) {
+        return parsed.toString();
+      }
+    } catch {
+      // ignore malformed candidate
+    }
+  }
+  return fallbackUrl;
+}
+
+/** Dispatch HTML parsing by upstream article source. */
+export function parseArticleHtmlBySource(
+  html: string,
+  source: ArticleSource,
+): ParsedArticle {
+  return source === "pureinsight"
+    ? parsePureInsightHtml(html)
+    : parseArticleHtml(html);
+}
+
+/** Dispatch breadcrumb parsing by upstream article source. */
+export function parseBreadcrumbBySource(
+  html: string,
+  source: ArticleSource,
+): ArticleCategory {
+  return source === "pureinsight"
+    ? parsePureInsightBreadcrumb(html)
+    : parseBreadcrumb(html);
 }

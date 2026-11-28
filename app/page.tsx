@@ -8,6 +8,7 @@ import SyncControls from "@/components/SyncControls";
 import ArticleReader from "@/components/ArticleReader";
 import type { Article } from "@/components/types";
 import { toYMD, parseArticleDateFromUrl } from "@/lib/date";
+import { isImportableArticleUrl } from "@/lib/apiValidation";
 import { useGoogleAuth } from "@/hooks/useGoogleAuth";
 import { useArticleReader } from "@/hooks/useArticleReader";
 
@@ -513,12 +514,12 @@ export default function Dashboard() {
     url: string,
     dateOverride?: string,
   ): Promise<boolean> {
-    // The link must be an article URL ending in /<id>.html — that's the shape
-    // /api/save needs to derive the article ID and the date parser expects.
-    // Reject a section page or a fat-fingered paste before hitting the network.
-    if (!/^https?:\/\/.+\/\d+\.html(?:[?#].*)?$/i.test(url)) {
+    // The link must match a supported article URL shape (Minghui .../id.html or
+    // PureInsight /article/<slug> or /node/<id>). Reject section pages or bad
+    // pastes before hitting the network.
+    if (!isImportableArticleUrl(url)) {
       addLog(
-        "❌ ลิงก์ไม่ถูกต้อง — กรุณาวางลิงก์บทความของ Minghui ที่ลงท้ายด้วยรหัสบทความ เช่น .../234818.html",
+        "❌ ลิงก์ไม่ถูกต้อง — กรุณาวางลิงก์บทความจาก en.minghui.org (เช่น .../234818.html) หรือ pureinsight.org (เช่น /article/... หรือ /node/...)",
       );
       return false;
     }
@@ -535,12 +536,6 @@ export default function Dashboard() {
     try {
       addLog(`กำลังนำเข้าบทความจากลิงก์: ${url}`);
       setStatusMessage("กำลังนำเข้าบทความจากลิงก์...");
-
-      // A known article keeps its stored date; otherwise Minghui URLs carry the
-      // date in the path, with today only as a safety net (the URL was already
-      // shape-checked to end in /<id>.html).
-      const date =
-        dateOverride ?? parseArticleDateFromUrl(url) ?? toYMD(new Date());
 
       const transRes = await fetch("/api/translate", {
         method: "POST",
@@ -567,6 +562,16 @@ export default function Dashboard() {
       const transData = await transRes.json();
       addLog(`✨ แปลสำเร็จ: "${transData.title_th}"`);
 
+      // Canonical URL & publish date come from /api/translate (PureInsight
+      // embeds both in HTML; Minghui carries the date in the URL). A re-translate
+      // pins its original stored day via dateOverride.
+      const canonicalUrl: string = transData.url || url;
+      const date =
+        dateOverride ??
+        transData.date ??
+        parseArticleDateFromUrl(canonicalUrl) ??
+        toYMD(new Date());
+
       setStatusMessage(`กำลังบันทึก: ${transData.title_th}`);
       addLog("กำลังบันทึกบทความลง Google Drive...");
 
@@ -577,15 +582,15 @@ export default function Dashboard() {
           "X-Google-ID-Token": googleIdToken || "",
         },
         body: JSON.stringify({
-          url,
+          url: canonicalUrl,
+          articleId: transData.articleId,
           title_en: transData.title_en,
           title_th: transData.title_th,
           content_en: transData.content_en,
           content_th: transData.content_th,
           date,
-          // A manual import can be from any Minghui section, so trust the
-          // breadcrumb hierarchy /api/translate read off the page. If the page
-          // had no breadcrumb, /api/save falls back to "Cultivation".
+          // A manual import can be from any section, so trust the breadcrumb
+          // hierarchy /api/translate read off the page.
           category: transData.category,
           subcategory: transData.subcategory,
           validation: transData.validation,
@@ -609,11 +614,11 @@ export default function Dashboard() {
       addLog(`💾 บันทึกสำเร็จ: ${saveData.entry?.filePath}`);
 
       const importedArticle: Article = {
-        url,
+        url: canonicalUrl,
         title_en: transData.title_en,
         title_th: transData.title_th,
         date,
-        category: saveData.entry?.category ?? "Cultivation",
+        category: saveData.entry?.category ?? transData.category,
         subcategory: saveData.entry?.subcategory ?? transData.subcategory,
         filePath: saveData.entry?.filePath,
         status: saveData.entry?.status,

@@ -2,15 +2,19 @@ import { NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
 import { authorize } from "@/lib/auth";
 import {
-  parseArticleHtml,
-  parseBreadcrumb,
+  parseArticleHtmlBySource,
+  parseBreadcrumbBySource,
+  parsePureInsightCanonicalUrl,
+  parsePureInsightDate,
+  parsePureInsightNodeId,
   sourceBodyTextLength,
 } from "@/lib/parseArticle";
+import { parseArticleDateFromUrl } from "@/lib/date";
 import { validateArticle } from "@/lib/contentValidation";
 import {
-  ALLOWED_ARTICLE_HOST,
+  getArticleSource,
   isAllowedArticleUrl,
-  isMinghuiSiteUrl,
+  isAllowedArticleSiteUrl,
   cleanTitleText,
   cleanTranslationText,
   restoreImageUrls,
@@ -29,13 +33,14 @@ export async function POST(req: Request) {
     const body = await req.json().catch(() => null);
     const url = body?.url;
 
-    // SSRF guard: only ever fetch an https://en.minghui.org article. Without this
-    // the server would fetch any pasted URL (e.g. http://169.254.169.254/… or an
-    // internal service). The client-side shape check is UX only, not a boundary.
+    // SSRF guard: only ever fetch an allowed upstream article URL
+    // (en.minghui.org or pureinsight.org). Without this the server would fetch
+    // any pasted URL (e.g. http://169.254.169.254/… or an internal service).
     if (!isAllowedArticleUrl(url)) {
       return NextResponse.json(
         {
-          error: `Article URL must be an https://${ALLOWED_ARTICLE_HOST} link`,
+          error:
+            "Article URL must be an https://en.minghui.org or https://pureinsight.org link",
         },
         { status: 400 },
       );
@@ -58,23 +63,22 @@ export async function POST(req: Request) {
     }
 
     // SSRF defense-in-depth: the host is validated pre-fetch, but fetch follows
-    // redirects, so confirm the FINAL URL stayed on the minghui.org site. A same-
-    // site canonicalization (http→https, or en.→www.) still passes; an off-site
-    // hop (to an internal/cloud-metadata host or another domain) is rejected.
-    if (!isMinghuiSiteUrl(response.url)) {
+    // redirects, so confirm the FINAL URL stayed on a supported upstream site.
+    // Same-site canonicalization (e.g. /node/7823 → /article/..., or en.→www.)
+    // passes; an off-site hop is rejected.
+    if (!isAllowedArticleSiteUrl(response.url)) {
       throw new Error(
-        `Article URL redirected off minghui.org: ${response.url}`,
+        `Article URL redirected off allowed upstream sites: ${response.url}`,
       );
     }
 
     const html = await response.text();
+    const source =
+      getArticleSource(response.url) ?? getArticleSource(url) ?? "minghui";
 
-    // 2. Extract English title & content paragraphs
-    const { title_en, content_en } = parseArticleHtml(html);
-    // The article's own breadcrumb is the authoritative source for its category
-    // hierarchy (it covers manual imports from any section, not just the scraped
-    // /cc/24/ listing). Both fields may be undefined on a breadcrumb-less page.
-    const { category, subcategory } = parseBreadcrumb(html);
+    // 2. Extract English title, content, breadcrumb, and source-specific metadata
+    const { title_en, content_en } = parseArticleHtmlBySource(html, source);
+    const { category, subcategory } = parseBreadcrumbBySource(html, source);
     if (!title_en) {
       throw new Error("Could not find article title on the page.");
     }
@@ -82,6 +86,27 @@ export async function POST(req: Request) {
       throw new Error(
         "Could not extract any content paragraphs from the article.",
       );
+    }
+
+    let canonicalUrl: string = url;
+    let articleId: string | undefined;
+    let date: string | undefined;
+
+    if (source === "pureinsight") {
+      canonicalUrl = parsePureInsightCanonicalUrl(html, response.url);
+      date = parsePureInsightDate(html) ?? undefined;
+      const nodeId =
+        parsePureInsightNodeId(html, response.url) ??
+        parsePureInsightNodeId(html, url);
+      if (!nodeId) {
+        throw new Error(
+          "Could not find PureInsight article node ID on the page.",
+        );
+      }
+      articleId = `pi-${nodeId}`;
+    } else {
+      date = parseArticleDateFromUrl(url) ?? undefined;
+      articleId = url.match(/\/(\d+)\.html/)?.[1];
     }
 
     // 3. Initialize Gemini client
@@ -119,7 +144,7 @@ export async function POST(req: Request) {
       return clean(result.text ?? "");
     };
 
-    const formattingRules = `Keep proper nouns (Falun Dafa, Minghui, etc.) unchanged.
+    const formattingRules = `Keep proper nouns (Falun Dafa, Minghui, PureInsight, etc.) unchanged.
 Maintain ALL markdown formatting exactly, translating only the human-readable text:
 - Block prefixes — headings (#, ##, ###, ####), bullet points (-), blockquotes (>) — keep the prefix on every line (a multi-line blockquote keeps "> " on each line).
 - Inline emphasis — **bold** and *italic* — keep the * / ** markers wrapped around the translated words.
@@ -136,7 +161,7 @@ CRITICAL — translate the formatting 1:1; never introduce markup that is not al
     // Title and body are two separate plain-text calls. The title is one short
     // line that never truncates; keeping it out of the body reply means there is
     // no JSON envelope around the body to segment or close early.
-    const titlePrompt = `Translate this Falun Dafa article title to Thai. Keep proper nouns (Falun Dafa, Minghui, etc.) unchanged. Return ONLY the translated title on a single line — no quotes, no markdown, no preamble.
+    const titlePrompt = `Translate this Falun Dafa article title to Thai. Keep proper nouns (Falun Dafa, Minghui, PureInsight, etc.) unchanged. Return ONLY the translated title on a single line — no quotes, no markdown, no preamble.
 
 Title: ${title_en}`;
 
@@ -210,7 +235,7 @@ Article content: ${content_en}`;
           content_en,
           title_th,
           content_th,
-          sourceTextLength: sourceBodyTextLength(html),
+          sourceTextLength: sourceBodyTextLength(html, source),
         },
         new Date().toISOString(),
       );
@@ -235,6 +260,9 @@ Article content: ${content_en}`;
     const { content_th, validation } = outcome;
 
     return NextResponse.json({
+      url: canonicalUrl,
+      articleId,
+      date,
       title_en,
       content_en,
       title_th,

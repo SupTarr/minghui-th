@@ -6,9 +6,9 @@ export const dynamic = "force-dynamic";
 
 // This endpoint is intentionally public (it serves article content to every
 // reader), so filePath is attacker-controllable. Stored article paths are always
-// `/YYYY-MM-DD/<id>.json`; pin filePath to exactly that shape so it can't be
-// used to traverse the folder tree or smuggle characters toward the Drive query.
-const ARTICLE_PATH_RE = /^\/\d{4}-\d{2}-\d{2}\/\d+\.json$/;
+// `/YYYY-MM-DD/<id>.json` (Minghui: digits, PureInsight: `pi-<digits>`); pin
+// filePath to exactly that shape so it can't traverse folders or smuggle queries.
+const ARTICLE_PATH_RE = /^\/\d{4}-\d{2}-\d{2}\/(?:pi-)?\d+\.json$/;
 
 // Article content changes only on a repair re-save (which expires the tag), so
 // cache it aggressively keyed by filePath, under its own tag so routine syncs

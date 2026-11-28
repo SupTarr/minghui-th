@@ -1,5 +1,14 @@
 import { describe, it, expect } from "vitest";
-import { parseArticleHtml, parseBreadcrumb } from "./parseArticle";
+import {
+  parseArticleHtml,
+  parseBreadcrumb,
+  parsePureInsightHtml,
+  parsePureInsightBreadcrumb,
+  parsePureInsightDate,
+  parsePureInsightNodeId,
+  parsePureInsightCanonicalUrl,
+  sourceBodyTextLength,
+} from "./parseArticle";
 
 // Fixture mirroring the real Minghui article DOM, including every `splitted`
 // variant the parser must distinguish: metadata, image caption, poem quote, and
@@ -403,5 +412,83 @@ describe("parseBreadcrumb", () => {
   it("never throws on empty or malformed input", () => {
     expect(() => parseBreadcrumb("")).not.toThrow();
     expect(parseBreadcrumb("")).toEqual({});
+  });
+});
+
+const PUREINSIGHT_FIXTURE = `
+<html lang="en">
+  <head>
+    <link rel="canonical" href="https://pureinsight.org/article/journey-of-sacred-destiny-1-motian-kingdom-and-the-pyramid" />
+    <meta property="article:published_time" content="2024-02-05T23:24:20-0500" />
+  </head>
+  <body>
+    <ol class="breadcrumb">
+      <li><a href="/">Home</a></li>
+      <li><a href="/category/life-civilization">Life &amp; Civilization</a></li>
+      <li><a href="/category/spirit">Spirit</a></li>
+    </ol>
+    <h1 class="page-header">
+      <span>Journey of Sacred Destiny (1): Motian Kingdom and the Pyramid</span>
+    </h1>
+    <article data-history-node-id="7823" class="wenzhang full clearfix pi-article">
+      <div class="pi-meta">
+        <span class="pi-meta-author">Qihang</span>
+        <time class="pi-meta-date" datetime="2024-02-05T23:24:20-05:00">February 5, 2024</time>
+      </div>
+      <div class="content">
+        <div class="field field--name-body field--type-text-with-summary field--label-hidden field--item">
+          <p><strong>[PureInsight.org] </strong>The Great Pyramid of Egypt has stood in the desert with a <a href="/node/1234">related link</a>.</p>
+          <p><img src="/sites/default/files/pyramid.jpg" alt="The Great Pyramid" /></p>
+          <p>(To be continued)</p>
+          <p>Chinese version: https://www.zhengjian.org/node/115173<br />&nbsp;</p>
+          <p>&nbsp;</p>
+        </div>
+      </div>
+    </article>
+  </body>
+</html>
+`;
+
+describe("PureInsight parser and metadata extractors", () => {
+  it("extracts title, body, relative links, images, and strips trailing Chinese version footer", () => {
+    const { title_en, content_en } = parsePureInsightHtml(PUREINSIGHT_FIXTURE);
+    expect(title_en).toBe(
+      "Journey of Sacred Destiny (1): Motian Kingdom and the Pyramid",
+    );
+    expect(content_en).toContain(
+      "**[PureInsight.org]** The Great Pyramid of Egypt",
+    );
+    expect(content_en).toContain("[related link](https://pureinsight.org/node/1234)");
+    expect(content_en).toContain(
+      "![The Great Pyramid](https://pureinsight.org/sites/default/files/pyramid.jpg)",
+    );
+    expect(content_en).toContain("(To be continued)");
+    expect(content_en).not.toContain("Chinese version:");
+    expect(content_en).not.toContain("zhengjian.org");
+  });
+
+  it("extracts breadcrumb hierarchy", () => {
+    expect(parsePureInsightBreadcrumb(PUREINSIGHT_FIXTURE)).toEqual({
+      category: "Life & Civilization",
+      subcategory: "Spirit",
+    });
+  });
+
+  it("extracts original publish date, node ID, and canonical URL", () => {
+    expect(parsePureInsightDate(PUREINSIGHT_FIXTURE)).toBe("2024-02-05");
+    expect(parsePureInsightNodeId(PUREINSIGHT_FIXTURE)).toBe("7823");
+    expect(
+      parsePureInsightCanonicalUrl(
+        PUREINSIGHT_FIXTURE,
+        "https://pureinsight.org/node/7823",
+      ),
+    ).toBe(
+      "https://pureinsight.org/article/journey-of-sacred-destiny-1-motian-kingdom-and-the-pyramid",
+    );
+  });
+
+  it("computes sourceBodyTextLength for PureInsight excluding Chinese version footer", () => {
+    const len = sourceBodyTextLength(PUREINSIGHT_FIXTURE, "pureinsight");
+    expect(len).toBeGreaterThan(50);
   });
 });

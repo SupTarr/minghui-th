@@ -129,7 +129,7 @@ export default function SyncControls({
                   }
                 }}
                 disabled={isBusy}
-                placeholder="https://en.minghui.org/html/articles/..."
+                placeholder="https://en.minghui.org/... หรือ https://pureinsight.org/article/..."
                 className="w-full bg-[#060913] border border-slate-900 rounded-xl px-4 py-2.5 text-xs text-slate-300 placeholder:text-slate-600 hover:border-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/50 transition-all disabled:opacity-50 disabled:cursor-not-allowed font-mono"
               />
               <div className="flex gap-2 w-full">

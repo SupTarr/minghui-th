@@ -3,6 +3,7 @@
 import { useEffect, useRef, type ReactNode } from "react";
 import type { ArticleDetails } from "@/components/types";
 import { createInlineRegex, matchImageBlock } from "../lib/contentValidation";
+import { getArticleSourceLabel } from "../lib/apiValidation";
 
 // Parses inline markdown — **bold**, *italic*, [text](url) — plus \n line breaks
 // within a block, returning React nodes. The block-level parser (renderContent)
@@ -560,7 +561,7 @@ export default function ArticleReader({
                   rel="noopener noreferrer"
                   className="text-slate-400 hover:text-teal-400 underline transition-colors"
                 >
-                  ดูบทความต้นฉบับ (Minghui.org)
+                  ดูบทความต้นฉบับ ({getArticleSourceLabel(articleContent.url)})
                 </a>
               </div>
 
